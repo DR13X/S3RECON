@@ -12,6 +12,7 @@ from s3recon.discovery.engine import discover_candidates
 from s3recon.models.findings import Finding, ScanResult
 from s3recon.permissions.assessor import assess_targets
 from s3recon.providers.registry import get_all_providers
+from s3recon.utils.http import close_client
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +42,9 @@ async def run_inspect(
             )
     names = [provider] if provider else None
     provs = get_all_providers(config, names=names)
-    return await assess_targets(provs, [target], config)
+    findings = await assess_targets(provs, [target], config)
+    await close_client()
+    return findings
 
 
 async def run_scan(
@@ -94,4 +97,5 @@ async def run_scan(
         "Scan %s finished: %d targets, %d findings",
         scan_id, result.targets_tested, len(result.findings),
     )
+    await close_client()
     return result
