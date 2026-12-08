@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import xml.etree.ElementTree as ET
-from typing import List, Optional
+from typing import List, Optional, Tuple
 from urllib.parse import quote
 
 from s3recon.config.schema import Config
@@ -23,82 +23,153 @@ from s3recon.utils.rate_limit import RateLimiter
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_REGIONS = [
+    "us-east-1",
+    "us-west-2",
+    "eu-west-1",
+    "eu-central-1",
+    "ap-southeast-1",
+    "ap-northeast-1",
+]
+
 
 class S3Provider(CloudProvider):
     name = "s3"
     provider_enum = Provider.AWS_S3.value
-    REGIONS = ["us-east-1", "us-west-2", "eu-west-1", "ap-southeast-1", "ap-northeast-1"]
+    REGIONS = DEFAULT_REGIONS
 
     def __init__(self, config: Config, rate_limiter: Optional[RateLimiter] = None) -> None:
         super().__init__(config, rate_limiter)
 
-    def _urls_for_bucket(self, bucket: str) -> List[str]:
-        urls = [
+    def _primary_urls(self, bucket: str) -> List[str]:
+        b = quote(bucket, safe="-_.")
+        return [
             f"https://{bucket}.s3.amazonaws.com/",
-            f"https://s3.amazonaws.com/{quote(bucket)}/",
+            f"https://s3.amazonaws.com/{b}/",
+            f"https://{bucket}.s3.us-east-1.amazonaws.com/",
         ]
-        for region in self.REGIONS:
-            urls.append(f"https://{bucket}.s3.{region}.amazonaws.com/")
-            urls.append(f"https://s3.{region}.amazonaws.com/{quote(bucket)}/")
-        return urls
+
+    def _region_urls(self, bucket: str, region: str) -> List[str]:
+        b = quote(bucket, safe="-_.")
+        return [
+            f"https://{bucket}.s3.{region}.amazonaws.com/",
+            f"https://s3.{region}.amazonaws.com/{b}/",
+        ]
+
+    def _classify(
+        self, status: Optional[int], body: Optional[str], headers: dict
+    ) -> Tuple[ExposureType, RiskLevel, List[str]]:
+        notes: List[str] = []
+        if status is None:
+            return ExposureType.ERROR, RiskLevel.LOW, ["Network/timeout error while probing"]
+        if status == 404:
+            return ExposureType.NON_EXISTENT, RiskLevel.INFORMATIONAL, []
+        if status == 403:
+            return (
+                ExposureType.ACCESS_DENIED,
+                RiskLevel.INFORMATIONAL,
+                ["Bucket appears to exist but public access is denied"],
+            )
+        if status == 200:
+            if body and ("<ListBucketResult" in body or "<Contents" in body):
+                return (
+                    ExposureType.PUBLIC_LISTABLE,
+                    RiskLevel.MEDIUM,
+                    ["Bucket listing is publicly accessible"],
+                )
+            return (
+                ExposureType.PUBLIC_READABLE,
+                RiskLevel.HIGH,
+                ["Received 200 OK — possible public read"],
+            )
+        if status in (301, 302, 307, 308):
+            region = headers.get("x-amz-bucket-region") or headers.get("x-amz-region")
+            if region:
+                notes.append(f"Redirect to region {region}")
+            else:
+                notes.append(f"Redirect ({status}) — may indicate region mismatch")
+            return ExposureType.UNKNOWN, RiskLevel.LOW, notes
+        notes.append(f"Unexpected status {status}")
+        return ExposureType.UNKNOWN, RiskLevel.LOW, notes
+
+    async def _probe(self, url: str) -> Tuple[Optional[int], dict, Optional[str]]:
+        ua = getattr(self.config.scan, "user_agent", None)
+        status, headers, body = await safe_request(
+            "HEAD",
+            url,
+            timeout=self.config.scan.timeout,
+            rate_limiter=self.rate_limiter,
+            max_retries=self.config.scan.max_retries,
+            backoff_factor=self.config.scan.backoff_factor,
+            user_agent=ua,
+        )
+        if status in (200, 403, 404) or status is None:
+            if status == 200:
+                status, headers, body = await safe_request(
+                    "GET",
+                    url,
+                    timeout=self.config.scan.timeout,
+                    rate_limiter=self.rate_limiter,
+                    max_retries=self.config.scan.max_retries,
+                    backoff_factor=self.config.scan.backoff_factor,
+                    user_agent=ua,
+                )
+            return status, headers or {}, body
+        if status in (301, 302, 307, 308):
+            return status, headers or {}, body
+        if status in (400, 405):
+            return await safe_request(
+                "GET",
+                url,
+                timeout=self.config.scan.timeout,
+                rate_limiter=self.rate_limiter,
+                max_retries=self.config.scan.max_retries,
+                backoff_factor=self.config.scan.backoff_factor,
+                user_agent=ua,
+            )
+        return status, headers or {}, body
 
     async def check_existence(self, name: str) -> Finding:
-        evidence = Evidence(method="GET", url=None)
-        finding_type = ExposureType.UNKNOWN
-        risk = RiskLevel.LOW
-        notes_parts: List[str] = []
-
+        evidence = Evidence(method="HEAD/GET", url=None)
         status = None
         headers: dict = {}
         body = None
         used_url = None
 
-        for url in self._urls_for_bucket(name):
-            status, headers, body = await safe_request(
-                "GET", url,
-                timeout=self.config.scan.timeout,
-                rate_limiter=self.rate_limiter,
-                max_retries=self.config.scan.max_retries,
-                backoff_factor=self.config.scan.backoff_factor,
-            )
+        for url in self._primary_urls(name):
+            status, headers, body = await self._probe(url)
             used_url = url
-            if status is not None:
+            if status is None:
+                continue
+            if status in (200, 403, 404):
                 break
+            if status in (301, 302, 307, 308):
+                region = headers.get("x-amz-bucket-region") or headers.get("x-amz-region")
+                if region:
+                    for rurl in self._region_urls(name, region):
+                        status, headers, body = await self._probe(rurl)
+                        used_url = rurl
+                        if status in (200, 403, 404):
+                            break
+                break
+
+        if status is None or status in (301, 302, 307, 308):
+            for region in self.REGIONS:
+                for url in self._region_urls(name, region):
+                    status, headers, body = await self._probe(url)
+                    used_url = url
+                    if status in (200, 403, 404):
+                        break
+                if status in (200, 403, 404):
+                    break
 
         evidence.status_code = status
         evidence.response_headers = headers or {}
         evidence.response_snippet = body
         evidence.url = used_url
+        evidence.method = "GET" if body else "HEAD"
 
-        if status is None:
-            finding_type = ExposureType.ERROR
-            risk = RiskLevel.LOW
-            notes_parts.append("Network/timeout error while probing")
-        elif status == 404:
-            finding_type = ExposureType.NON_EXISTENT
-            risk = RiskLevel.INFORMATIONAL
-        elif status == 403:
-            finding_type = ExposureType.ACCESS_DENIED
-            risk = RiskLevel.INFORMATIONAL
-            notes_parts.append("Bucket appears to exist but public access is denied")
-        elif status == 200:
-            if body and ("<ListBucketResult" in body or "<Contents" in body):
-                finding_type = ExposureType.PUBLIC_LISTABLE
-                risk = RiskLevel.MEDIUM
-                notes_parts.append("Bucket listing is publicly accessible")
-            else:
-                finding_type = ExposureType.PUBLIC_READABLE
-                risk = RiskLevel.HIGH
-                notes_parts.append("Received 200 OK - possible public read")
-        elif status in (301, 302, 307, 308):
-            finding_type = ExposureType.UNKNOWN
-            risk = RiskLevel.LOW
-            notes_parts.append(f"Redirect ({status}) - may indicate region mismatch")
-        else:
-            finding_type = ExposureType.UNKNOWN
-            risk = RiskLevel.LOW
-            notes_parts.append(f"Unexpected status {status}")
-
+        finding_type, risk, notes_parts = self._classify(status, body, headers or {})
         remediation = DEFAULT_REMEDIATIONS.get(
             finding_type, DEFAULT_REMEDIATIONS[ExposureType.UNKNOWN]
         )
@@ -115,9 +186,14 @@ class S3Provider(CloudProvider):
     async def list_objects(self, name: str, max_keys: int = 50) -> List[ObjectMetadata]:
         max_keys = min(max_keys, self.config.safety.max_objects_listed)
         objects: List[ObjectMetadata] = []
+        ua = getattr(self.config.scan, "user_agent", None)
         url = f"https://{name}.s3.amazonaws.com/?list-type=2&max-keys={max_keys}"
         status, _, body = await safe_request(
-            "GET", url, timeout=self.config.scan.timeout, rate_limiter=self.rate_limiter
+            "GET",
+            url,
+            timeout=self.config.scan.timeout,
+            rate_limiter=self.rate_limiter,
+            user_agent=ua,
         )
         if status != 200 or not body:
             return objects
@@ -139,7 +215,11 @@ class S3Provider(CloudProvider):
                         name=key,
                         size=size,
                         last_modified=mod_el.text if mod_el is not None else None,
-                        etag=etag_el.text.strip('"') if etag_el is not None and etag_el.text else None,
+                        etag=(
+                            etag_el.text.strip('"')
+                            if etag_el is not None and etag_el.text
+                            else None
+                        ),
                     )
                 )
         except ET.ParseError as exc:
@@ -150,11 +230,25 @@ class S3Provider(CloudProvider):
         seed = seed.lower().strip().replace(" ", "-").replace("_", "-")
         base = seed.split(".")[0] if "." in seed else seed
         candidates = {
-            seed, base,
-            f"{base}-backup", f"{base}-backups", f"{base}-dev", f"{base}-prod",
-            f"{base}-staging", f"{base}-assets", f"{base}-static", f"{base}-media",
-            f"{base}-data", f"{base}-logs", f"{base}-public", f"{base}-private",
-            f"backup-{base}", f"assets-{base}", f"{base}.com", f"{base}-s3",
+            seed,
+            base,
+            f"{base}-backup",
+            f"{base}-backups",
+            f"{base}-dev",
+            f"{base}-prod",
+            f"{base}-staging",
+            f"{base}-assets",
+            f"{base}-static",
+            f"{base}-media",
+            f"{base}-data",
+            f"{base}-logs",
+            f"{base}-public",
+            f"{base}-private",
+            f"backup-{base}",
+            f"assets-{base}",
+            f"{base}-s3",
+            f"{base}-files",
+            f"{base}-uploads",
         }
         if wordlist:
             for word in wordlist:
@@ -164,6 +258,7 @@ class S3Provider(CloudProvider):
                     candidates.add(f"{w}-{base}")
                     candidates.add(w)
         return sorted(
-            c for c in candidates
+            c
+            for c in candidates
             if 3 <= len(c) <= 63 and c.replace("-", "").replace(".", "").isalnum()
         )
