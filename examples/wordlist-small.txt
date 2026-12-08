@@ -1,0 +1,21 @@
+# Small starter wordlist for authorized naming patterns
+backup
+backups
+assets
+static
+media
+data
+logs
+public
+private
+dev
+prod
+staging
+files
+uploads
+cdn
+storage
+archive
+tmp
+temp
+test

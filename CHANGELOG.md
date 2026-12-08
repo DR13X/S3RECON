@@ -1,18 +1,25 @@
 # Changelog
 
-## [1.0.0] — 2026-10-06
+## 1.1.0 — 2026-12-08
 
-### Added
-- Initial public release as **S3RECON**.
-- Support for Amazon S3, Google Cloud Storage, and Azure Blob Storage.
-- Modular provider architecture.
-- Discovery via targets, domains, wordlists, naming patterns.
-- Permission assessment (listable / readable / denied / non-existent).
-- Metadata-only object listing.
-- Risk scoring: Critical / High / Medium / Low / Informational.
-- CLI: `discover`, `inspect`, `scan`, `report`, `version`.
-- Output: table, JSON, CSV, Markdown, HTML.
-- YAML/TOML configuration with scope allowlisting.
-- Rate limiting, concurrency, timeouts, retries.
-- Unit tests with mocked HTTP (no live credentials).
-- GitHub Actions CI, MIT license, SECURITY.md.
+### Fixed
+- HTTP layer reuses a shared AsyncClient instead of one client per request
+- Config User-Agent is applied to outbound requests
+- S3 probing follows `x-amz-bucket-region` redirects
+- Authorization headers are always stripped
+
+### Improved
+- HEAD-first probing with GET fallback
+- Faster S3 checks (primary endpoints first)
+- CLI `--min-risk` and `--hide-noise`
+- Exit code 2 on high/critical findings
+- Clean HTTP client shutdown after scan/inspect
+- Expanded candidate patterns and docs
+
+### Safety
+- Destructive operations remain forced off
+- Content download remains off by default
+
+## 1.0.0 — 2026-10-06
+
+- Initial public release (S3, GCS, Azure Blob)
