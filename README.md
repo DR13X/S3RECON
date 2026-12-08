@@ -1,43 +1,88 @@
-# S3RECON
+```
+██████╗ ██████╗  ██╗██████╗ ██╗  ██╗
+██╔══██╗██╔══██╗███║╚════██╗╚██╗██╔╝
+██║  ██║██████╔╝╚██║ █████╔╝ ╚███╔╝ 
+██║  ██║██╔══██╗ ██║ ╚═══██╗ ██╔██╗ 
+██████╔╝██║  ██║ ██║██████╔╝██╔╝ ██╗
+╚═════╝ ╚═╝  ╚═╝ ╚═╝╚═════╝ ╚═╝  ╚═╝
+          S 3 R E C O N
+   ── cloud storage exposure recon ──
+        by DR13X  ·  v1.1.0
+```
+
+<p align="center">
+  <img src="https://img.shields.io/badge/STATUS-AUTHORIZED_USE_ONLY-critical?style=for-the-badge&labelColor=0d1117" alt="authorized"/>
+  <img src="https://img.shields.io/badge/MODE-METADATA_ONLY-00ff41?style=for-the-badge&labelColor=0d1117" alt="metadata"/>
+  <img src="https://img.shields.io/badge/OPS-NON_DESTRUCTIVE-00ff41?style=for-the-badge&labelColor=0d1117" alt="safe"/>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/python-3.10+-blue?logo=python&logoColor=white" alt="python"/>
+  <img src="https://img.shields.io/badge/license-MIT-blue" alt="license"/>
+  <img src="https://img.shields.io/badge/version-1.1.0-green" alt="version"/>
+  <img src="https://img.shields.io/badge/cloud-S3%20%7C%20GCS%20%7C%20Azure-orange" alt="cloud"/>
+</p>
+
+---
 
 ```
-   _____ ____  ____  ______________  _   __
-  / ___// __ \/ __ \/ ____/ ____/ | / /  / /
-  \__ \/ / / / /_/ / __/ / __/ /  |/ /  / /
- ___/ / /_/ / _, _/ /___/ /___/ /|  /  / /
-/____/\____/_/ |_/_____/_____/_/ |_/  /_/
+┌─────────────────────────────────────────────────────────────┐
+│  [!]  RULE ZERO                                              │
+│                                                             │
+│  Only scan buckets / containers YOU own or have explicit,  │
+│  written authorization to assess. No exceptions.            │
+│  Unauthorized scanning is illegal and against ToS.          │
+└─────────────────────────────────────────────────────────────┘
 ```
 
-**Authorized cloud-storage exposure reconnaissance and auditing tool**
+**S3RECON** is a DR13X tooling module for **authorized** cloud storage exposure reconnaissance.  
+It probes Amazon S3, Google Cloud Storage, and Azure Blob — **metadata only**, no object downloads, no writes, no credential harvesting.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![Version](https://img.shields.io/badge/version-1.1.0-green.svg)](CHANGELOG.md)
+Built for AppSec researchers, cloud auditors, and red teamers who need clean, scope-controlled signals — not noise.
 
-> **Only scan cloud resources that you own or have explicit authorization to assess.**
+---
 
-S3RECON helps security researchers and cloud engineers identify potentially publicly accessible cloud storage (**Amazon S3**, **Google Cloud Storage**, **Azure Blob Storage**) using **metadata-only**, **non-destructive** checks.
+## `./why`
 
-## Why S3RECON?
+Most bucket scanners are either reckless or noisy. S3RECON is neither.
 
-| Principle | Behavior |
-|-----------|----------|
-| Metadata-only | No automatic content download |
-| Non-destructive | No PUT / POST / DELETE |
-| Scope-first | Allowlists for domains and buckets |
-| Efficient probing | HEAD first, region-aware redirects, shared HTTP client |
-| Clear risk model | Critical through Informational with remediation text |
+| Signal | How S3RECON handles it |
+|--------|------------------------|
+| Content download | **Never** by default |
+| PUT / POST / DELETE | **Hard-blocked** |
+| Scope | Domain + bucket allowlists enforced |
+| Probing | HEAD-first → GET fallback, region-aware |
+| Credentials | Never collected — Authorization stripped |
+| Output | Risk-ranked findings + remediation text |
 
-## Features
+```
+[+] HEAD first          [+] shared HTTP client
+[+] region redirects    [+] rate limits + workers
+[+] min-risk filters    [+] exit code 2 on HIGH/CRIT
+```
 
-- **Providers:** Amazon S3, GCS, Azure Blob (extensible registry)
-- **Discovery:** Domain seeds, wordlists, naming patterns, passive candidates
-- **Assessment:** Public listable / readable, access denied, non-existent
-- **Safety:** Scope allowlists, rate limiting, retries, no credentials collected
-- **Output:** Table, JSON, CSV, Markdown, HTML
-- **CLI:** `--min-risk`, `--hide-noise`, exit code `2` on high/critical findings
+---
 
-## Installation
+## `./arsenal`
+
+**Providers**
+- Amazon S3  
+- Google Cloud Storage  
+- Azure Blob Storage  
+- Extensible registry for more
+
+**Discovery**
+- Domain seeds · wordlists · naming patterns · passive candidates
+
+**Assessment**
+- Public listable · public readable · access denied · non-existent
+
+**Output formats**
+- Table · JSON · CSV · Markdown · HTML
+
+---
+
+## `./install`
 
 ```bash
 git clone https://github.com/DR13X/S3RECON.git
@@ -46,49 +91,67 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e .
 ```
 
-## Quick Start
+```bash
+# verify
+s3recon version
+# → S3RECON 1.1.0
+```
+
+---
+
+## `./ops` — quick start
 
 ```bash
+# 1. define your scope (mandatory mindset)
 cp scope.example.yaml scope.yaml
-# Edit scope.yaml — only authorized resources
+# edit: only resources you are authorized to touch
 
+# 2. generate candidates
 s3recon discover --target example.com --provider s3
+
+# 3. single target probe
 s3recon inspect --target example-assets --provider s3
+
+# 4. full recon run
 s3recon scan --target example.com --scope scope.yaml --format html -o report.html
 
-# Filters
+# 5. cut the noise
 s3recon scan -t example.com --scope scope.yaml --hide-noise
 s3recon scan -t example.com --scope scope.yaml --min-risk medium
 ```
 
-Wordlist example: `examples/wordlist-small.txt`
+Starter wordlist: `examples/wordlist-small.txt`
 
-## CLI Commands
+---
 
-| Command | Description |
-|---------|-------------|
-| `s3recon discover` | Generate candidate names within scope |
-| `s3recon inspect` | Assess a single explicit target |
-| `s3recon scan` | Full discovery + permission assessment |
-| `s3recon report` | Re-format prior JSON results |
-| `s3recon version` | Show version |
+## `./cli`
 
-### Exit codes
+| Command | Role |
+|---------|------|
+| `s3recon discover` | Enumerate candidate names in scope |
+| `s3recon inspect` | Probe one explicit target |
+| `s3recon scan` | Discover + assess |
+| `s3recon report` | Re-format prior JSON output |
+| `s3recon version` | Print build |
+
+**Exit codes**
 
 | Code | Meaning |
 |------|---------|
-| 0 | Completed; no high/critical in filtered results |
-| 1 | Usage / config error |
-| 2 | High or critical findings present |
-| 130 | Interrupted |
+| `0` | Clean run — no high/critical in filtered set |
+| `1` | Config / usage error |
+| `2` | High or critical findings present |
+| `130` | Operator interrupt |
 
-## Configuration
+---
+
+## `./config`
 
 ```yaml
 scope:
   domains: [example.com]
   buckets: [example-assets]
-  allow_any: false
+  allow_any: false          # leave this false unless you know why
 
 scan:
   rate_limit: 5
@@ -101,27 +164,38 @@ safety:
   require_scope: true
 ```
 
-## Risk Methodology
+---
 
-| Level | Meaning |
-|-------|---------|
-| Critical | Publicly writable / severe exposure |
-| High | Publicly readable |
-| Medium | Public listing |
-| Low | Ambiguous signal |
-| Informational | No public exposure confirmed |
+## `./risk_matrix`
 
-## Security Model
+| Level | Signal |
+|-------|--------|
+| **CRITICAL** | Publicly writable / severe exposure |
+| **HIGH** | Publicly readable |
+| **MEDIUM** | Public listing |
+| **LOW** | Ambiguous signal |
+| **INFO** | No public exposure confirmed |
 
-- No destructive operations
-- No content download by default
-- No credential handling (Authorization headers stripped)
-- Scope-controlled targeting
-- Rate limiting and timeouts
+Every finding ships with remediation text — not just a status code.
 
-See [SECURITY.md](SECURITY.md).
+---
 
-## Development
+## `./safety_model`
+
+```
+[x] no destructive operations
+[x] no content download by default
+[x] no credential handling
+[x] scope-controlled targeting
+[x] rate limiting + timeouts
+[x] Authorization headers stripped on every request
+```
+
+Full policy → [SECURITY.md](SECURITY.md)
+
+---
+
+## `./dev`
 
 ```bash
 pip install -e ".[dev]"
@@ -129,10 +203,41 @@ make test
 make lint
 ```
 
-## License
+---
+
+## `./operator`
+
+```
+$ whoami
+DR13X  ·  DRACXX
+
+$ cat /etc/motd
+AppSec Researcher | Web Pentesting & Vulnerability Disclosure
+Python Security Tooling | Authorized recon only
+```
+
+Part of the DR13X toolkit line. Built for people who read the scope twice before they fire a request.
+
+---
+
+## `./license`
 
 MIT — see [LICENSE](LICENSE).
 
-## Disclaimer
+---
 
-For authorized security assessment only. Obtain written authorization before scanning systems you do not own.
+```
+┌─────────────────────────────────────────────────────────────┐
+│  DISCLAIMER                                                  │
+│                                                             │
+│  Authorized security assessment only.                       │
+│  Written authorization required for any system you do not   │
+│  own. Misuse may violate law and provider terms of service. │
+│                                                             │
+│              stay sharp · stay legal · stay scoped          │
+└─────────────────────────────────────────────────────────────┘
+```
+
+<p align="center">
+  <sub>DR13X · S3RECON · cloud exposure recon · v1.1.0</sub>
+</p>
